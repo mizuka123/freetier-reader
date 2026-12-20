@@ -295,6 +295,80 @@ jobs:
           docker compose ps -a
           docker compose logs postgres miniflux x-webhook-rss star-to-notion
 
+  postgres-upgrade-e2e:
+    # PostgreSQL のデータ用ボリュームを変える PR（メジャーバージョンの移行）で、docs/operations.md の手順
+    # （旧版で backup.sh → 新版の空のボリュームで up --wait postgres → restore.sh --yes）でデータが移ること、
+    # および compose.yml を戻すと旧ボリュームのまま元の状態で起動すること（ロールバック）を確かめる
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Detect a data volume change
+        id: detect
+        run: |
+          if git diff "$BASE_SHA" "$HEAD_SHA" -- compose.yml | grep -qE '^[+-][[:space:]]+- [A-Za-z0-9_.-]+:/var/lib/postgresql'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "PostgreSQL data volume is unchanged; nothing to migrate"
+          fi
+      - name: Prepare .env (Miniflux + PostgreSQL only)
+        if: steps.detect.outputs.changed == 'true'
+        run: |
+          cp .env.example .env
+          sed -i -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' \
+                 -e 's/^READER_HOSTNAME=.*/READER_HOSTNAME=localhost/' \
+                 -e 's/^CLOUDFLARE_TUNNEL_TOKEN=CHANGE_ME$/CLOUDFLARE_TUNNEL_TOKEN=unused/' .env
+          bash scripts/init.sh
+      - name: Migrate, then roll back
+        if: steps.detect.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          api() { curl -fsS -u "${ADMIN_USERNAME:-admin}:${ADMIN_PASSWORD}" "http://127.0.0.1:8080/v1/$1" "${@:2}"; }
+          has_marker() { api categories | python3 -c 'import json,sys; sys.exit(0 if any(c["title"]=="ci-upgrade-marker" for c in json.load(sys.stdin)) else 1)'; }
+          pg_major() { docker compose exec -T postgres psql -U miniflux -d miniflux -tAc 'SHOW server_version_num' | cut -c1-2; }
+
+          echo "--- old version (base): start and add data"
+          git checkout -q "$BASE_SHA"
+          docker compose up -d --wait postgres miniflux
+          old_major="$(pg_major)"
+          api categories -X POST -H 'Content-Type: application/json' -d '{"title":"ci-upgrade-marker"}' >/dev/null
+          has_marker
+
+          echo "--- backup with the old version"
+          ./scripts/backup.sh | tee /tmp/backup.log
+          archive="$(tail -n 1 /tmp/backup.log)"
+          test -s "$archive" && tar -tzf "$archive" | grep -q 'miniflux.dump'
+
+          echo "--- new version (head): empty volume, then restore"
+          git checkout -q "$HEAD_SHA"
+          docker compose up -d --wait postgres
+          new_major="$(pg_major)"
+          echo "PostgreSQL ${old_major} -> ${new_major}"
+          test "$new_major" -gt "$old_major"
+          ./scripts/restore.sh --yes "$archive"
+          has_marker
+          docker compose ps
+
+          echo "--- rollback: base compose.yml uses the untouched old volume"
+          docker compose down
+          git checkout -q "$BASE_SHA"
+          docker compose up -d --wait postgres miniflux
+          test "$(pg_major)" = "$old_major"
+          has_marker
+      - if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs postgres miniflux
+          docker volume ls
+
   service-image:
     # PR でも Dockerfile を amd64 / arm64（OCI A1）の両方でビルドし、起動して /healthz を確認する
     strategy:

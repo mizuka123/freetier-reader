@@ -37,6 +37,13 @@ if [[ "$before" == "$target" ]]; then
 fi
 git merge-base --is-ancestor "$before" "$target" || { notify_fail "upstream is not a fast-forward of ${before:0:7}"; exit 1; }
 
+# PostgreSQL のデータ用ボリュームが変わる更新（メジャーバージョンの移行）はここでは行わない。
+# そのまま起動すると空の DB で Miniflux が立ち上がってしまうため、docs/operations.md の手順で移行する
+if git diff "$before" "$target" -- compose.yml | grep -qE '^[+-][[:space:]]+- [A-Za-z0-9_.-]+:/var/lib/postgresql'; then
+  notify_fail "PostgreSQL data volume changed in ${target:0:7} (major upgrade); follow docs/operations.md to migrate"
+  exit 1
+fi
+
 # DB を持つサービス（Miniflux / PostgreSQL）のイメージが変わるか
 db_images_changed=false
 if git diff "$before" "$target" -- compose.yml | grep -qE '^[+-][[:space:]]+image: (miniflux|postgres)/?'; then

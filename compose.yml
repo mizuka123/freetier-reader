@@ -10,7 +10,7 @@ x-logging: &logging
 # 外部イメージは tag@digest で固定し、Dependabot で更新 PR を受け取る
 services:
   postgres:
-    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
     restart: unless-stopped
     logging: *logging
     environment:
@@ -19,7 +19,9 @@ services:
       # 初回起動時のみ有効。変更手順は docs/operations.md
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init.sh}
     volumes:
-      - pg-data:/var/lib/postgresql/data
+      # メジャーバージョンごとに新しいボリュームへ移す（手順は docs/operations.md）。
+      # 18 以降の公式イメージはデータを /var/lib/postgresql/<バージョン>/docker に置くため、マウント先は親ディレクトリ
+      - pg19-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "miniflux"]
       interval: 10s
@@ -180,6 +182,6 @@ services:
       CACHE_TYPE: memory
 
 volumes:
-  pg-data:
+  pg19-data:
   x-data:
   notion-data:
