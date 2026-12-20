@@ -76,6 +76,8 @@ docker compose exec postgres psql -U miniflux -d postgres -c 'DROP DATABASE "min
 3. fast-forward で更新し、`docker compose up --build --wait`
 4. 失敗したら直前のコミットに戻して起動。Miniflux / PostgreSQL のイメージが変わる更新だった場合、またはそれでも起動しない場合は、更新前のバックアップから復元。結果は `HEALTHCHECK_PING_URL` に通知
 
+PostgreSQL のデータ用ボリュームが変わる更新（メジャーバージョンの移行）は、`update.sh` では行わず中止して通知します。[下記の手順](#postgresql-のメジャーバージョンを上げる)で移行してください。
+
 `--auto`（cron）では、**Miniflux / PostgreSQL のイメージが変わる更新は行わず通知のみ**にします（DB のマイグレーション後は旧版に戻せない可能性があるため）。通知を受けたら手動で `sudo ./scripts/update.sh` を実行してください。
 
 ### 依存関係の更新方針
@@ -96,27 +98,45 @@ docker compose exec postgres psql -U miniflux -d postgres -c 'DROP DATABASE "min
 ### PostgreSQL のメジャーバージョンを上げる
 
 メジャーバージョン間ではデータファイルの形式が異なるため、イメージを差し替えるだけでは起動しません。バックアップ（ダンプ）から新しい空の DB に復元します。
+旧バージョンのデータは**別の名前のボリュームにそのまま残し**、移行に失敗したときはそれを使って元に戻します。
 
-1. 作業用ブランチで `compose.yml` の `postgres` イメージを新しいメジャーバージョン（tag@digest）に変更し、データ用の名前付きボリュームも新しい名前にする（例: `pg-data` → `pg18-data`）。
-   PostgreSQL 18 以降の公式イメージはデータの置き場所が `/var/lib/postgresql/<バージョン>/docker` に変わるため、マウント先は `/var/lib/postgresql` にする。
+現在は PostgreSQL 19、データ用のボリュームは `pg19-data`（Docker 上の名前は `freetier-reader_pg19-data`）です。
+PostgreSQL 17 までは `pg-data`（`freetier-reader_pg-data`）を使っていました。
+
+1. 作業用ブランチで `compose.yml` の `postgres` イメージを新しいメジャーバージョン（tag@digest）に変更し、データ用の名前付きボリュームも新しい名前にする（例: `pg19-data` → `pg20-data`。`services.postgres.volumes` と末尾の `volumes:` の両方）。
+   PostgreSQL 18 以降の公式イメージはデータの置き場所が `/var/lib/postgresql/<バージョン>/docker` なので、マウント先は `/var/lib/postgresql` にする。
 2. PR を作り、ecc:review-pr と codex のプレモーテムを通してマージ
-3. VM 上で:
+3. VM 上で（`update.sh` は使わない。データ用ボリュームが変わる更新は `update.sh` が検出して中止する。`--auto` も同様）:
 
    ```bash
    cd /opt/freetier-reader
    set -euo pipefail
+   prev="$(git rev-parse HEAD)"; echo "$prev"   # ロールバック用に控えておく
    # 旧バージョンでダンプ。失敗したらここで止まる（新しい DB には切り替えない）
    sudo ./scripts/backup.sh | tee /tmp/ftr-backup.log
    archive="$(tail -n 1 /tmp/ftr-backup.log)"
    test -s "$archive" && tar -tzf "$archive" | grep -q 'miniflux.dump'   # アーカイブとダンプの存在を確認
    sudo git pull --ff-only
-   sudo docker compose up -d --wait postgres            # 新バージョン（空のボリュームで初期化）
+   sudo docker compose pull postgres
+   sudo docker compose up -d --wait postgres            # 新バージョン（新しい空のボリュームで初期化）
    sudo ./scripts/restore.sh --yes "$archive"            # ダンプを復元して全サービスを起動
    ```
 
-   `backup.sh` はダンプを `pg_restore -l` で検証してからアーカイブを作ります。リストアに失敗した場合は、`compose.yml` を元に戻して `docker compose up -d` すれば、旧バージョンのボリュームのまま元の状態で起動します（旧ボリュームは手順 4 まで削除しない）。
+   `backup.sh` はダンプを `pg_restore -l` で検証してからアーカイブを作ります。
+   旧バージョンのボリュームは `compose.yml` から外れても削除されません（`docker compose down -v` や `docker volume prune` は実行しない）。
 
-4. 動作を確認したら、古いボリュームを削除する（`docker volume ls` で名前を確認して `docker volume rm freetier-reader_pg-data`）
+   **ロールバック**（リストアに失敗した、または移行後に問題が見つかった場合）: `compose.yml` を移行前のコミットに戻して起動し直すと、旧バージョンのボリュームのまま移行前の状態で起動します。
+
+   ```bash
+   sudo docker compose down                 # 新バージョンのコンテナを止める（ボリュームは残る）
+   sudo git reset --hard "$prev"            # 移行前のコミットに戻す（控えがなければ git log で確認）
+   sudo docker compose up -d --build --wait
+   ```
+
+   移行後に追加・既読にした記事は旧ボリュームには入っていません（移行に再挑戦するときは、もう一度 `backup.sh` から始める）。
+   自動更新（`auto_update`）を有効にしている場合、`main` が新しいバージョンのままだと次の `update.sh --auto` で再び先に進もうとして中止・通知されます。原因を直すまでは `main` 側も戻す（revert の PR）か、`/etc/cron.d/freetier-reader` の該当行を一時的にコメントアウトしてください。
+
+4. 数日動かして問題がなければ、古いボリュームを削除する（`docker volume ls` で名前を確認して、例: `sudo docker volume rm freetier-reader_pg-data`）
 
 ## 秘密値・設定を変更する
 
