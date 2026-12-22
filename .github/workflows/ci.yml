@@ -280,8 +280,30 @@ jobs:
           done
           docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U miniflux -d miniflux -c 'CREATE TABLE ci_marker (x int);'
 
+          # 退避データの確認用。old_dbs / old_files は退避 DB・退避ファイルの名前の一覧
+          old_dbs() { docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U miniflux -d postgres -tAc "SELECT datname FROM pg_database WHERE datname LIKE 'miniflux_before_restore_%' ORDER BY datname"; }
+          old_files() { docker compose exec -T "$1" sh -c "cd /data && ls | grep '^$1.db.before-restore-' || true"; }
+          has_table() { test -n "$(docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U miniflux -d "$1" -tAc "SELECT to_regclass('$2')")"; }
+          # 直前の退避データが 1 世代だけ残り、名前が restore.sh の表示と一致すること。$1: restore.sh のログ
+          check_kept() {
+            local kept s
+            kept="$(old_dbs)"
+            echo "kept databases: ${kept:-none}"
+            test "$(grep -c . <<<"$kept")" = 1
+            grep -qF "以前のデータは ${kept}（PostgreSQL）" "$1"
+            for s in x-webhook-rss star-to-notion; do
+              echo "kept files: $(old_files "$s")"
+              test "$(old_files "$s")" = "${s}.db.before-restore-${kept#miniflux_before_restore_}"
+            done
+          }
+          # 以前の版の restore.sh が残した退避データ（DB 名は小文字、SQLite は大文字の時刻）も古い世代として消えること
+          docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U miniflux -d postgres -c 'CREATE DATABASE miniflux_before_restore_20260101t000000z;'
+          for s in x-webhook-rss star-to-notion; do
+            docker compose exec -T "$s" touch "/data/$s.db.before-restore-20260101T000000Z"
+          done
+
           echo "--- restore and check that the changes are gone"
-          ./scripts/restore.sh --yes "$archive"
+          ./scripts/restore.sh --yes "$archive" | tee /tmp/restore1.log
           for s in x-webhook-rss star-to-notion; do
             test "$(sq "$s" "console.log(db.prepare(\"SELECT COUNT(*) AS n FROM meta WHERE key = 'ci_marker'\").get().n)")" = 0
           done
@@ -290,6 +312,20 @@ jobs:
           # 復元後もサービスが動き、star-to-notion の DB が使える
           docker compose exec -T star-to-notion node src/cli.js status > /tmp/status.txt || true
           grep -q '"counts"' /tmp/status.txt
+
+          echo "--- the data before the restore is kept (one generation)"
+          check_kept /tmp/restore1.log
+          first="$(old_dbs)"
+          has_table "$first" ci_marker
+
+          echo "--- restore again: only the older generation is removed"
+          docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U miniflux -d miniflux -c 'CREATE TABLE ci_marker2 (x int);'
+          ./scripts/restore.sh --yes "$archive" | tee /tmp/restore2.log
+          check_kept /tmp/restore2.log
+          second="$(old_dbs)"
+          test "$second" != "$first"
+          has_table "$second" ci_marker2
+          if has_table miniflux ci_marker2; then echo "the second restore did not replace the data"; exit 1; fi
       - if: failure()
         run: |
           docker compose ps -a
