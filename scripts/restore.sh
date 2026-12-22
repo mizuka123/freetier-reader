@@ -65,7 +65,9 @@ if ! $assume_yes; then
   [[ "$answer" == "y" ]] || exit 1
 fi
 
-stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+# 時刻の t と z は小文字にする。PostgreSQL は引用符なしの名前を小文字に変えるため、
+# 大文字を使うと実際の DB 名と old_db が食い違い、整理のときに直前の退避 DB まで消してしまう
+stamp="$(date -u +%Y%m%dt%H%M%Sz)"
 old_db="miniflux_before_restore_${stamp}"
 sq_db() { echo "/data/$1.db"; }
 sq_staged() { echo "/data/$1.db.restore-${stamp}"; }

@@ -56,7 +56,7 @@ sudo ./scripts/restore.sh /srv/freetier-reader/backups/20261002T183000Z.tar.gz
 
 ```bash
 docker compose exec postgres psql -U miniflux -d postgres -c '\l'   # 名前を確認
-docker compose exec postgres psql -U miniflux -d postgres -c 'DROP DATABASE "miniflux_before_restore_20261002T183000Z";'
+docker compose exec postgres psql -U miniflux -d postgres -c 'DROP DATABASE "miniflux_before_restore_20261002t183000z";'
 ```
 
 **月に 1 回はリストアを試してください**（別の VM や手元の Docker で `restore.sh` を実行し、記事とスターが戻ることを確認）。
