@@ -174,7 +174,7 @@ services:
 
   rsshub:
     profiles: ["rsshub"]
-    image: diygod/rsshub:2026-11-23@sha256:d0d8671fcccb5fdedaed798cef84bb4a5ec7e585eeda4868f257d3a4129b5668
+    image: diygod/rsshub:2026-12-21@sha256:647363572fe72b7032215c65d7555e7e21a6981258e3a45c65cc144364a31e2e
     restart: unless-stopped
     logging: *logging
     environment:
