@@ -157,7 +157,7 @@ services:
   # 静的ファイルを配信するだけで、記事の取得はブラウザから Miniflux の API（/v1/）へ直接行う（docs/web.md）
   reactflux:
     profiles: ["web"]
-    image: electh/reactflux:2026.11.14@sha256:2a713cf5df75236078a35d3f032d7743fda09e02636c42587acbe87e1b0c412e
+    image: electh/reactflux:2026.12.19@sha256:e1df87d16b5dfc754b5fba12ecfea94846a741779122b8967553558199218802
     restart: unless-stopped
     logging: *logging
     healthcheck:
